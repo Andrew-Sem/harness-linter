@@ -1,0 +1,43 @@
+{
+	"name": "@andrew-semyonov/harness-linter",
+	"version": "0.1.2",
+	"description": "Go-based repository harness policy linter and fixer.",
+	"type": "module",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Andrew-Sem/harness-linter.git"
+	},
+	"bin": {
+		"harnesslint": "bin/harnesslint",
+		"harnessfix": "bin/harnessfix"
+	},
+	"files": [
+		"bin",
+		"lib"
+	],
+	"scripts": {
+		"lint:repo": "go run ./cmd/harnesslint .",
+		"fix:repo": "go run ./cmd/harnessfix .",
+		"test": "go test ./...",
+		"build:go": "go build ./cmd/...",
+		"build:npm": "node ./scripts/build-npm-packages.mjs",
+		"build": "npm run build:go && npm run build:npm",
+		"pack:npm": "npm run build:npm && node ./scripts/pack-npm-packages.mjs",
+		"publish:npm": "npm run build:npm && node ./scripts/publish-npm-packages.mjs"
+	},
+	"engines": {
+		"node": ">=18.12.0"
+	},
+	"optionalDependencies": {
+		"@andrew-semyonov/harness-linter-darwin-arm64": "0.1.2",
+		"@andrew-semyonov/harness-linter-darwin-x64": "0.1.2",
+		"@andrew-semyonov/harness-linter-linux-arm64": "0.1.2",
+		"@andrew-semyonov/harness-linter-linux-x64": "0.1.2",
+		"@andrew-semyonov/harness-linter-win32-arm64": "0.1.2",
+		"@andrew-semyonov/harness-linter-win32-x64": "0.1.2"
+	},
+	"publishConfig": {
+		"access": "public"
+	}
+}

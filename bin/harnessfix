@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+import { runBinary } from "../lib/run-binary.mjs";
+
+runBinary("harnessfix");

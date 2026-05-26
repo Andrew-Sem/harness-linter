@@ -1,0 +1,19 @@
+{
+  "files": {
+    "ignore": [
+      ".git/**",
+      "thoughts/**",
+      "vendor/**",
+      "bin/**",
+      "dist/**",
+      "node_modules/**"
+    ]
+  },
+  "linter": {
+    "rules": {
+      "pairing": true,
+      "claudeInclude": true,
+      "brokenLinks": true
+    }
+  }
+}
