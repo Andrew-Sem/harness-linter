@@ -1,19 +1,13 @@
 {
-  "files": {
-    "ignore": [
-      ".git/**",
-      "thoughts/**",
-      "vendor/**",
-      "bin/**",
-      "dist/**",
-      "node_modules/**"
-    ]
-  },
   "linter": {
     "rules": {
-      "pairing": true,
-      "claudeInclude": true,
-      "brokenLinks": true
+      "pairing": "error",
+      "claudeInclude": "error",
+      "brokenLinks": "error",
+      "machinePaths": "error",
+      "staleCommands": "error",
+      "agentTooling": "error",
+      "repoHygiene": "error"
     }
   }
 }

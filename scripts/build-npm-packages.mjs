@@ -66,6 +66,7 @@ writeJson(join(rootPackage, "package.json"), {
 for (const target of targets) {
 	const targetRoot = join(nativeRoot, target.dir);
 	const binRoot = join(targetRoot, "bin");
+	rmSync(targetRoot, { force: true, recursive: true });
 	mkdirSync(binRoot, { recursive: true });
 
 	writeJson(join(targetRoot, "package.json"), {
@@ -89,7 +90,7 @@ for (const target of targets) {
 			[
 				"build",
 				"-trimpath",
-				"-ldflags=-s -w",
+				`-ldflags=-s -w -X main.version=${mainPackage.version}`,
 				"-o",
 				output,
 				`./cmd/${command}`,
