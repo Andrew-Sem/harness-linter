@@ -21,7 +21,6 @@ type ExpectedFinding struct {
 
 type Scenario struct {
 	fs              *MemoryFS
-	git             *FakeGit
 	covers          []string
 	opts            contract.Options
 	mode            string
@@ -37,8 +36,7 @@ type Scenario struct {
 
 func NewScenario() *Scenario {
 	return &Scenario{
-		fs:  NewMemoryFS(),
-		git: &FakeGit{},
+		fs: NewMemoryFS(),
 	}
 }
 
@@ -52,8 +50,8 @@ func (s *Scenario) GivenFile(rel, content string) *Scenario {
 	return s
 }
 
-func (s *Scenario) GivenExecutableFile(rel, content string) *Scenario {
-	s.fs.SetExecutableFile(rel, content)
+func (s *Scenario) GivenBytes(rel string, data []byte) *Scenario {
+	s.fs.SetBytes(rel, data)
 	return s
 }
 
@@ -67,18 +65,23 @@ func (s *Scenario) GivenBrokenSymlink(rel string) *Scenario {
 	return s
 }
 
+func (s *Scenario) GivenEscapingSymlink(rel, content string) *Scenario {
+	s.fs.SetEscapingSymlink(rel, content)
+	return s
+}
+
+func (s *Scenario) GivenSpecialFile(rel string) *Scenario {
+	s.fs.SetSpecialFile(rel)
+	return s
+}
+
+func (s *Scenario) GivenUnreadableFile(rel string) *Scenario {
+	s.fs.SetUnreadableFile(rel)
+	return s
+}
+
 func (s *Scenario) GivenConfig(jsonContent string) *Scenario {
 	s.fs.SetFile("harnesslint.json", jsonContent)
-	return s
-}
-
-func (s *Scenario) GivenDiff(files ...contract.DiffFile) *Scenario {
-	s.git.Files = append(s.git.Files, files...)
-	return s
-}
-
-func (s *Scenario) GivenGitError(err error) *Scenario {
-	s.git.Err = err
 	return s
 }
 
@@ -135,10 +138,7 @@ func (s *Scenario) Covered() []string {
 
 func (s *Scenario) Run() []spec.Problem {
 	engine := NewEngine()
-	deps := contract.Dependencies{
-		FS:  s.fs,
-		Git: s.git,
-	}
+	deps := contract.Dependencies{FS: s.fs}
 
 	var findings []contract.Finding
 	var applied []contract.AppliedFix

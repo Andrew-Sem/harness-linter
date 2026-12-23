@@ -23,23 +23,6 @@ func (e *Engine) Lint(deps contract.Dependencies, opts contract.Options) (contra
 		return contract.LintResult{}, err
 	}
 
-	diffMode := opts.Changed || opts.Staged || opts.Base != ""
-	var diffFiles []contract.DiffFile
-	var diffPathSet map[string]bool
-	if diffMode {
-		if deps.Git == nil {
-			return contract.LintResult{}, fmt.Errorf("git provider is required in diff mode")
-		}
-		diffFiles, err = deps.Git.Diff(opts.Base, opts.Staged)
-		if err != nil {
-			return contract.LintResult{}, err
-		}
-		diffPathSet = make(map[string]bool, len(diffFiles))
-		for _, df := range diffFiles {
-			diffPathSet[cleanRelPath(df.Path)] = true
-		}
-	}
-
 	idx, err := buildRepoIndex(deps.FS, cfg)
 	if err != nil {
 		return contract.LintResult{}, err
@@ -64,17 +47,6 @@ func (e *Engine) Lint(deps contract.Dependencies, opts contract.Options) (contra
 		return contract.LintResult{}, err
 	}
 	findings = append(findings, guardFindings...)
-
-	if diffMode {
-		filtered := findings[:0]
-		for _, f := range findings {
-			if diffPathSet[cleanRelPath(f.Path)] {
-				filtered = append(filtered, f)
-			}
-		}
-		findings = filtered
-		findings = append(findings, checkDiffGuards(diffFiles, idx)...)
-	}
 
 	sortFindings(findings)
 	if findings == nil {

@@ -78,7 +78,7 @@ func main() {
 					results <- result{m: m, killed: false, compiled: false}
 					continue
 				}
-				cmd := exec.Command("go", "test", "-failfast", "-count=1", "-timeout", "3s", "-run", "TestDiscovery|TestPairing|TestLinks|TestGuards|TestDiffGuards", "./specs")
+				cmd := exec.Command("go", "test", "-failfast", "-count=1", "-timeout", "3s", "-run", "TestDiscovery|TestPairing|TestLinks|TestGuards", "./specs")
 				cmd.Dir = dir
 				out, err := cmd.CombinedOutput()
 				_ = os.WriteFile(target, m.original, 0o644)
@@ -225,7 +225,7 @@ func collectMutants(root, fileFilter string) ([]mutant, error) {
 }
 
 func copyRepo(src, dst string) error {
-	for _, item := range []string{"go.mod", "framework", "internal", "specs"} {
+	for _, item := range []string{"go.mod", "go.sum", "framework", "internal", "specs"} {
 		srcPath := filepath.Join(src, item)
 		dstPath := filepath.Join(dst, item)
 		info, err := os.Stat(srcPath)

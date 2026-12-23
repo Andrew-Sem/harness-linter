@@ -32,7 +32,7 @@ func validateGlob(pattern string) error {
 	return nil
 }
 
-func matchGlob(pattern, rel string) (bool, error) {
+func matchGlob(pattern, rel string, isDir bool) (bool, error) {
 	clean, trailingSlash := normalizeGlobPattern(pattern)
 	if clean == "" {
 		return false, nil
@@ -43,8 +43,15 @@ func matchGlob(pattern, rel string) (bool, error) {
 	}
 
 	if trailingSlash {
-		matched, err := matchSegments(strings.Split(clean, "/"), strings.Split(rel, "/"), true)
-		return matched, err
+		patSegs := strings.Split(clean, "/")
+		relSegs := strings.Split(rel, "/")
+		if isDir {
+			return matchSegments(patSegs, relSegs, true)
+		}
+		if len(relSegs) <= 1 {
+			return false, nil
+		}
+		return matchSegments(patSegs, relSegs[:len(relSegs)-1], true)
 	}
 
 	if !strings.ContainsAny(clean, "*?[") {
@@ -148,7 +155,7 @@ func parseGitignore(baseDir string, data []byte) []gitignoreRule {
 	return rules
 }
 
-func (r gitignoreRule) matches(rel string, isDir bool) bool {
+func (r gitignoreRule) matchesSelf(rel string, isDir bool) bool {
 	rel = cleanRelPath(rel)
 	var localRel string
 	if r.baseDir == "." {
@@ -164,39 +171,30 @@ func (r gitignoreRule) matches(rel string, isDir bool) bool {
 		return false
 	}
 
+	if r.dirOnly && !isDir {
+		return false
+	}
+
 	if r.anchored {
 		patSegs := strings.Split(r.pattern, "/")
 		relSegs := strings.Split(localRel, "/")
-		if r.dirOnly {
-			if isDir {
-				ok, err := matchSegments(patSegs, relSegs, true)
-				return err == nil && ok
-			}
-			if len(relSegs) <= len(patSegs) {
+		if len(patSegs) >= 2 && patSegs[len(patSegs)-1] == "**" {
+			if len(relSegs) <= 1 {
 				return false
 			}
-			ok, err := matchSegments(patSegs, relSegs[:len(relSegs)-1], true)
+			ok, err := matchSegments(patSegs[:len(patSegs)-1], relSegs[:len(relSegs)-1], true)
 			return err == nil && ok
 		}
-		ok, err := matchSegments(patSegs, relSegs, true)
+		ok, err := matchSegments(patSegs, relSegs, false)
 		return err == nil && ok
 	}
 
-	relSegs := strings.Split(localRel, "/")
-	limit := len(relSegs)
-	if r.dirOnly && !isDir {
-		limit = len(relSegs) - 1
-	}
-	for i := 0; i < limit; i++ {
-		if ok, err := pathpkg.Match(r.pattern, relSegs[i]); err == nil && ok {
-			return true
-		}
-	}
-	return false
+	base := pathpkg.Base(localRel)
+	ok, err := pathpkg.Match(r.pattern, base)
+	return err == nil && ok
 }
 
 func cleanRelPath(rel string) string {
-	rel = strings.TrimSpace(rel)
 	rel = strings.ReplaceAll(rel, "\\", "/")
 	rel = pathpkg.Clean(rel)
 	rel = strings.TrimPrefix(rel, "./")

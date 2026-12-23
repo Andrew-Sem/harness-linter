@@ -1,6 +1,7 @@
 package harnesslint
 
 import (
+	pathpkg "path"
 	"sort"
 	"strings"
 
@@ -45,7 +46,7 @@ func (idx *repoIndex) walkDir(ws contract.WorkspaceFS, dirRel string, inheritedG
 	activeGitignore := inheritedGitignore
 	if idx.cfg.useGitignore {
 		for _, e := range entries {
-			if !e.IsDir && !e.IsBrokenSymlink && e.Name == ".gitignore" {
+			if !e.IsDir && !e.IsBrokenSymlink && e.IsRegular && e.Name == ".gitignore" {
 				if data, readErr := ws.ReadFile(e.Path); readErr == nil {
 					local := parseGitignore(dirRel, data)
 					activeGitignore = append(append([]gitignoreRule(nil), inheritedGitignore...), local...)
@@ -58,10 +59,10 @@ func (idx *repoIndex) walkDir(ws contract.WorkspaceFS, dirRel string, inheritedG
 
 	kept := make([]contract.Entry, 0, len(entries))
 	for _, e := range entries {
-		if idx.isConfigIgnored(e.Path) {
+		if idx.isConfigIgnored(e.Path, e.IsDir) {
 			continue
 		}
-		if idx.isGitIgnored(e.Path, e.IsDir, activeGitignore) {
+		if idx.isGitIgnoredEntry(e.Path, e.IsDir, activeGitignore, parentGitIgnored) {
 			if e.IsDir && !e.IsSymlink && hasPossibleNegationForDir(activeGitignore, e.Path) {
 				if err := idx.walkDir(ws, e.Path, activeGitignore, true); err != nil {
 					return err
@@ -105,27 +106,44 @@ func hasPossibleNegationForDir(rules []gitignoreRule, dirRel string) bool {
 		if r.baseDir != "." {
 			localDir = strings.TrimPrefix(dirRel, r.baseDir+"/")
 		}
-		if strings.HasPrefix(r.pattern, localDir+"/") || strings.HasPrefix(localDir+"/", r.pattern+"/") || r.pattern == localDir || strings.Contains(r.pattern, "**") {
+		if strings.Contains(r.pattern, "**") {
+			return true
+		}
+		patSegs := strings.Split(r.pattern, "/")
+		dirSegs := strings.Split(localDir, "/")
+		minLen := len(dirSegs)
+		if len(patSegs) < minLen {
+			minLen = len(patSegs)
+		}
+		prefixMatch := true
+		for i := 0; i < minLen; i++ {
+			ok, err := pathpkg.Match(patSegs[i], dirSegs[i])
+			if err != nil || !ok {
+				prefixMatch = false
+				break
+			}
+		}
+		if prefixMatch {
 			return true
 		}
 	}
 	return false
 }
 
-func (idx *repoIndex) isConfigIgnored(rel string) bool {
+func (idx *repoIndex) isConfigIgnored(rel string, isDir bool) bool {
 	rel = cleanRelPath(rel)
 	if rel == "." || rel == "" {
 		return false
 	}
 	for _, pat := range idx.cfg.ignorePatterns {
-		if ok, err := matchGlob(pat, rel); err == nil && ok {
+		if ok, err := matchGlob(pat, rel, isDir); err == nil && ok {
 			return true
 		}
 	}
 	return false
 }
 
-func (idx *repoIndex) isGitIgnored(rel string, isDir bool, rules []gitignoreRule) bool {
+func (idx *repoIndex) isGitIgnoredEntry(rel string, isDir bool, rules []gitignoreRule, parentIgnored bool) bool {
 	if !idx.cfg.useGitignore {
 		return false
 	}
@@ -133,18 +151,45 @@ func (idx *repoIndex) isGitIgnored(rel string, isDir bool, rules []gitignoreRule
 	if rel == "." || rel == "" {
 		return false
 	}
-	ignored := false
+	ignored := parentIgnored
 	for _, r := range rules {
-		if r.matches(rel, isDir) {
+		if r.matchesSelf(rel, isDir) {
 			ignored = !r.negated
 		}
 	}
 	return ignored
 }
 
+func (idx *repoIndex) isGitIgnoredPath(rel string, isDir bool, rules []gitignoreRule) bool {
+	if !idx.cfg.useGitignore {
+		return false
+	}
+	rel = cleanRelPath(rel)
+	if rel == "." || rel == "" {
+		return false
+	}
+	segs := strings.Split(rel, "/")
+	ignored := false
+	prefix := ""
+	for i := 0; i < len(segs); i++ {
+		if i == 0 {
+			prefix = segs[0]
+		} else {
+			prefix += "/" + segs[i]
+		}
+		segIsDir := isDir || i < len(segs)-1
+		for _, r := range rules {
+			if r.matchesSelf(prefix, segIsDir) {
+				ignored = !r.negated
+			}
+		}
+	}
+	return ignored
+}
+
 func (idx *repoIndex) isIgnored(rel string, isDir bool) bool {
-	if idx.isConfigIgnored(rel) {
+	if idx.isConfigIgnored(rel, isDir) {
 		return true
 	}
-	return idx.isGitIgnored(rel, isDir, idx.gitRules)
+	return idx.isGitIgnoredPath(rel, isDir, idx.gitRules)
 }

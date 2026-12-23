@@ -2,22 +2,37 @@ package harnesslint
 
 import (
 	"fmt"
+	"os"
 	pathpkg "path"
+	"regexp"
 	"strings"
 
 	"github.com/Andrew-Sem/harness-linter/specs/contract"
 )
 
+var lineAnchorRE = regexp.MustCompile(`^L\d+(?:-L\d+)?$`)
+
 func resolveRepoTarget(fromFile, rawTarget string) (string, bool) {
-	if strings.HasPrefix(rawTarget, "/") {
-		clean := pathpkg.Clean(strings.TrimPrefix(rawTarget, "/"))
-		if clean == "." || strings.HasPrefix(clean, "..") {
+	if strings.ContainsRune(rawTarget, 0) {
+		return "", false
+	}
+	norm := strings.ReplaceAll(rawTarget, "\\", "/")
+	if strings.HasPrefix(norm, "//") {
+		return "", false
+	}
+	if strings.HasPrefix(norm, "/") {
+		trimmed := strings.TrimPrefix(norm, "/")
+		if trimmed == "" {
+			return ".", true
+		}
+		clean := pathpkg.Clean(trimmed)
+		if clean == ".." || strings.HasPrefix(clean, "../") {
 			return "", false
 		}
 		return clean, true
 	}
 	dir := pathpkg.Dir(fromFile)
-	joined := pathpkg.Clean(pathpkg.Join(dir, rawTarget))
+	joined := pathpkg.Clean(pathpkg.Join(dir, norm))
 	if joined == ".." || strings.HasPrefix(joined, "../") {
 		return "", false
 	}
@@ -30,31 +45,34 @@ func resolveRepoTarget(fromFile, rawTarget string) (string, bool) {
 func checkLinksAndIncludes(ws contract.WorkspaceFS, idx *repoIndex) ([]contract.Finding, error) {
 	cfg := idx.cfg
 	var findings []contract.Finding
-	headingCache := make(map[string]map[string]bool)
+	parsedCache := make(map[string]parsedMarkdown)
 
-	getHeadings := func(rel string) (map[string]bool, error) {
-		if h, ok := headingCache[rel]; ok {
-			return h, nil
+	getParsed := func(rel string) (parsedMarkdown, bool, error) {
+		if pm, ok := parsedCache[rel]; ok {
+			return pm, true, nil
 		}
 		data, err := ws.ReadFile(rel)
 		if err != nil {
-			return nil, err
+			if os.IsPermission(err) {
+				return parsedMarkdown{}, false, nil
+			}
+			return parsedMarkdown{}, false, err
 		}
 		pm := parseMarkdown(string(data))
-		headingCache[rel] = pm.Headings
-		return pm.Headings, nil
+		parsedCache[rel] = pm
+		return pm, true, nil
 	}
 
+	reportedIncludes := make(map[string]bool)
+	safeAcyclicNodes := make(map[string]bool)
+
 	for _, file := range idx.files {
-		if file.IsBrokenSymlink {
+		if file.IsBrokenSymlink || !file.IsRegular || file.IsSymlink {
 			continue
 		}
 		isAgents := file.Name == "AGENTS.md"
 		isClaude := file.Name == "CLAUDE.md"
-		isSkill := file.Name == "SKILL.md" && strings.HasPrefix(file.Path, ".agents/skills/")
-		isReadme := file.Path == "README.md"
-
-		if !isAgents && !isClaude && !isSkill && !isReadme {
+		if !isAgents && !isClaude {
 			continue
 		}
 
@@ -63,82 +81,114 @@ func checkLinksAndIncludes(ws contract.WorkspaceFS, idx *repoIndex) ([]contract.
 			return nil, err
 		}
 		pm := parseMarkdown(string(data))
+		parsedCache[file.Path] = pm
 
-		checkAgentLinks := isAgents && cfg.brokenLinks.Level != contract.SeverityOff
-		checkSkillLinks := isSkill && cfg.agentTooling.Level != contract.SeverityOff
-		if checkAgentLinks || checkSkillLinks {
-			sev := cfg.brokenLinks.Level
-			if checkSkillLinks {
-				sev = cfg.agentTooling.Level
-			}
+		isCanonicalClaude := isClaude && strings.TrimSpace(string(data)) == canonicalClaudeInclude
+		checkLinks := (isAgents || (isClaude && !isCanonicalClaude)) && cfg.brokenLinks.Level != contract.SeverityOff
+		checkAnchors := (isAgents || (isClaude && !isCanonicalClaude)) && cfg.brokenAnchors.Level != contract.SeverityOff
+
+		if checkLinks || checkAnchors {
 			for _, link := range pm.Links {
-				if link.Target == "" || isExternalURI(link.Target) {
+				if link.Target == "" {
+					if checkAnchors && link.Anchor != "" && !link.HasPlainQuery && !lineAnchorRE.MatchString(link.Anchor) {
+						wantSlug := strings.ToLower(link.Anchor)
+						if !pm.Headings[wantSlug] {
+							findings = append(findings, contract.Finding{
+								Path:     file.Path,
+								Line:     link.Line,
+								Rule:     "agents-broken-anchor",
+								Severity: cfg.brokenAnchors.Level,
+								Message:  fmt.Sprintf("anchor #%s not found in %s", link.Anchor, file.Path),
+								Hint:     fmt.Sprintf("Check headings in %s and update #%s.", file.Path, link.Anchor),
+							})
+						}
+					}
+					continue
+				}
+				if isExternalURI(link.Target) {
+					continue
+				}
+				if strings.ContainsRune(link.Target, 0) {
+					if checkLinks {
+						findings = append(findings, contract.Finding{
+							Path:     file.Path,
+							Line:     link.Line,
+							Rule:     "agents-broken-link",
+							Severity: cfg.brokenLinks.Level,
+							Message:  fmt.Sprintf("invalid linked path: %s", link.Raw),
+							Hint:     "Point markdown links only to valid files or directories inside the repository.",
+						})
+					}
 					continue
 				}
 				resolved, ok := resolveRepoTarget(file.Path, link.Target)
 				if !ok {
-					findings = append(findings, contract.Finding{
-						Path:     file.Path,
-						Line:     link.Line,
-						Rule:     "agents-broken-link",
-						Severity: sev,
-						Message:  fmt.Sprintf("link escapes repository root: %s", link.Target),
-						Hint:     "Point markdown links only to files or directories inside the repository.",
-					})
+					if checkLinks {
+						findings = append(findings, contract.Finding{
+							Path:     file.Path,
+							Line:     link.Line,
+							Rule:     "agents-broken-link",
+							Severity: cfg.brokenLinks.Level,
+							Message:  fmt.Sprintf("link escapes repository root: %s", link.Target),
+							Hint:     "Point markdown links only to files or directories inside the repository.",
+						})
+					}
 					continue
 				}
 				entry, exists, err := ws.Stat(resolved)
 				if err != nil {
 					return nil, err
 				}
-				if !exists {
-					findings = append(findings, contract.Finding{
-						Path:     file.Path,
-						Line:     link.Line,
-						Rule:     "agents-broken-link",
-						Severity: sev,
-						Message:  fmt.Sprintf("linked path does not exist: %s", link.Target),
-						Hint:     fmt.Sprintf("Update or remove the broken link to %s.", link.Target),
-					})
-					continue
-				}
-				if link.Anchor != "" && cfg.brokenAnchors.Level != contract.SeverityOff && !entry.IsDir && strings.HasSuffix(strings.ToLower(resolved), ".md") {
-					headings, err := getHeadings(resolved)
-					if err != nil {
-						return nil, err
-					}
-					wantSlug := strings.ToLower(link.Anchor)
-					if !headings[wantSlug] {
+				if !exists || entry.EscapesRoot {
+					if checkLinks {
+						msg := fmt.Sprintf("linked path does not exist: %s", link.Target)
+						hint := fmt.Sprintf("Update or remove the broken link to %s.", link.Target)
+						if exists && entry.EscapesRoot {
+							msg = fmt.Sprintf("linked path escapes repository root via symlink: %s", link.Target)
+							hint = "Point markdown links only to targets inside the repository."
+						}
 						findings = append(findings, contract.Finding{
 							Path:     file.Path,
 							Line:     link.Line,
-							Rule:     "agents-broken-anchor",
-							Severity: cfg.brokenAnchors.Level,
-							Message:  fmt.Sprintf("anchor #%s not found in %s", link.Anchor, resolved),
-							Hint:     fmt.Sprintf("Check headings in %s and update #%s.", resolved, link.Anchor),
+							Rule:     "agents-broken-link",
+							Severity: cfg.brokenLinks.Level,
+							Message:  msg,
+							Hint:     hint,
 						})
+					}
+					continue
+				}
+				if checkAnchors && link.Anchor != "" && !link.HasPlainQuery && !lineAnchorRE.MatchString(link.Anchor) && !entry.IsDir && entry.IsRegular && strings.HasSuffix(strings.ToLower(resolved), ".md") {
+					targetPM, loaded, err := getParsed(resolved)
+					if err != nil {
+						return nil, err
+					}
+					if loaded {
+						wantSlug := strings.ToLower(link.Anchor)
+						if !targetPM.Headings[wantSlug] {
+							findings = append(findings, contract.Finding{
+								Path:     file.Path,
+								Line:     link.Line,
+								Rule:     "agents-broken-anchor",
+								Severity: cfg.brokenAnchors.Level,
+								Message:  fmt.Sprintf("anchor #%s not found in %s", link.Anchor, resolved),
+								Hint:     fmt.Sprintf("Check headings in %s and update #%s.", resolved, link.Anchor),
+							})
+						}
 					}
 				}
 			}
 		}
 
 		if (isAgents || isClaude) && cfg.includeGraph.Level != contract.SeverityOff {
-			if isClaude && strings.TrimSpace(string(data)) == canonicalClaudeInclude {
+			if isCanonicalClaude {
 				continue
 			}
-			incFindings, err := checkIncludeGraphForFile(ws, file.Path, pm, cfg.includeGraph.Level)
+			incFindings, err := checkIncludeGraphForFile(ws, file.Path, pm, cfg.includeGraph.Level, getParsed, safeAcyclicNodes, reportedIncludes)
 			if err != nil {
 				return nil, err
 			}
 			findings = append(findings, incFindings...)
-		}
-
-		if (isAgents || isReadme) && cfg.operationalDocPaths.Level != contract.SeverityOff {
-			opFindings, err := checkOperationalDocPaths(ws, file.Path, pm, cfg.operationalDocPaths.Level)
-			if err != nil {
-				return nil, err
-			}
-			findings = append(findings, opFindings...)
 		}
 	}
 
@@ -146,14 +196,25 @@ func checkLinksAndIncludes(ws contract.WorkspaceFS, idx *repoIndex) ([]contract.
 }
 
 func resolveIncludeTarget(ws contract.WorkspaceFS, fromFile, rawTarget string) (string, bool, error) {
-	if strings.HasPrefix(rawTarget, "/") {
-		clean := pathpkg.Clean(strings.TrimPrefix(rawTarget, "/"))
-		if clean == "." || strings.HasPrefix(clean, "..") {
+	if strings.ContainsRune(rawTarget, 0) {
+		return "", false, nil
+	}
+	norm := strings.ReplaceAll(rawTarget, "\\", "/")
+	if strings.HasPrefix(norm, "//") {
+		return "", false, nil
+	}
+	if strings.HasPrefix(norm, "/") {
+		trimmed := strings.TrimPrefix(norm, "/")
+		if trimmed == "" {
+			return "", false, nil
+		}
+		clean := pathpkg.Clean(trimmed)
+		if clean == ".." || strings.HasPrefix(clean, "../") {
 			return "", false, nil
 		}
 		return clean, true, nil
 	}
-	resolved, ok := resolveRepoTarget(fromFile, rawTarget)
+	resolved, ok := resolveRepoTarget(fromFile, norm)
 	if !ok {
 		return "", false, nil
 	}
@@ -162,9 +223,9 @@ func resolveIncludeTarget(ws contract.WorkspaceFS, fromFile, rawTarget string) (
 	} else if exists {
 		return resolved, true, nil
 	}
-	if !strings.HasPrefix(rawTarget, ".") {
-		rootCand := pathpkg.Clean(rawTarget)
-		if rootCand != "." && !strings.HasPrefix(rootCand, "..") {
+	if !strings.HasPrefix(norm, ".") {
+		rootCand := pathpkg.Clean(norm)
+		if rootCand != "." && rootCand != ".." && !strings.HasPrefix(rootCand, "../") {
 			if _, exists, err := ws.Stat(rootCand); err != nil {
 				return "", false, err
 			} else if exists {
@@ -175,21 +236,33 @@ func resolveIncludeTarget(ws contract.WorkspaceFS, fromFile, rawTarget string) (
 	return resolved, true, nil
 }
 
-func checkIncludeGraphForFile(ws contract.WorkspaceFS, startPath string, startPM parsedMarkdown, sev contract.Severity) ([]contract.Finding, error) {
+func checkIncludeGraphForFile(
+	ws contract.WorkspaceFS,
+	startPath string,
+	startPM parsedMarkdown,
+	sev contract.Severity,
+	getParsed func(string) (parsedMarkdown, bool, error),
+	safeAcyclic map[string]bool,
+	reported map[string]bool,
+) ([]contract.Finding, error) {
 	var findings []contract.Finding
-	reportedCycles := make(map[string]bool)
 
-	var visit func(current string, pm parsedMarkdown, stack []string, originLine int) error
-	visit = func(current string, pm parsedMarkdown, stack []string, originLine int) error {
-		for _, inc := range pm.Includes {
-			resolved, ok, err := resolveIncludeTarget(ws, current, inc.Target)
+	for _, rootInc := range startPM.Includes {
+		visiting := map[string]bool{startPath: true}
+		visitedInBranch := make(map[string]bool)
+
+		var visitEdge func(parent string, inc includeDirective, originLine int) (bool, error)
+		visitEdge = func(parent string, inc includeDirective, originLine int) (bool, error) {
+			resolved, ok, err := resolveIncludeTarget(ws, parent, inc.Target)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if !ok {
-				if current == startPath {
+				key := fmt.Sprintf("broken:%s:%d:%s", parent, inc.Line, inc.Target)
+				if !reported[key] {
+					reported[key] = true
 					findings = append(findings, contract.Finding{
-						Path:     startPath,
+						Path:     parent,
 						Line:     inc.Line,
 						Rule:     "broken-include",
 						Severity: sev,
@@ -197,178 +270,88 @@ func checkIncludeGraphForFile(ws contract.WorkspaceFS, startPath string, startPM
 						Hint:     "Use a repository-relative path for @include directives.",
 					})
 				}
-				continue
+				return false, nil
 			}
 
-			line := originLine
-			if current == startPath {
-				line = inc.Line
-			}
-			inStack := false
-			for _, s := range stack {
-				if s == resolved {
-					inStack = true
-					break
-				}
-			}
-			if inStack {
-				key := startPath + "->" + resolved
-				if !reportedCycles[key] {
-					reportedCycles[key] = true
+			if visiting[resolved] {
+				key := fmt.Sprintf("cycle:%s:%d:%s", startPath, originLine, resolved)
+				if !reported[key] {
+					reported[key] = true
 					findings = append(findings, contract.Finding{
 						Path:     startPath,
-						Line:     line,
+						Line:     originLine,
 						Rule:     "include-cycle",
 						Severity: sev,
 						Message:  fmt.Sprintf("cyclic @include detected involving %s", resolved),
 						Hint:     fmt.Sprintf("Break the circular @include chain leading back to %s.", resolved),
 					})
 				}
-				continue
+				return true, nil
 			}
 
 			entry, exists, err := ws.Stat(resolved)
 			if err != nil {
-				return err
+				return false, err
 			}
-			if !exists || entry.IsDir {
-				if current == startPath {
+			if !exists || entry.IsDir || !entry.IsRegular || entry.EscapesRoot {
+				key := fmt.Sprintf("broken:%s:%d:%s", parent, inc.Line, inc.Target)
+				if !reported[key] {
+					reported[key] = true
+					msg := fmt.Sprintf("included file does not exist: @%s", inc.Target)
+					hint := fmt.Sprintf("Create %s or remove @%s from %s.", resolved, inc.Target, parent)
+					if exists && entry.EscapesRoot {
+						msg = fmt.Sprintf("included file escapes repository root via symlink: @%s", inc.Target)
+						hint = "Point @include directives only to files inside the repository."
+					}
 					findings = append(findings, contract.Finding{
-						Path:     startPath,
+						Path:     parent,
 						Line:     inc.Line,
 						Rule:     "broken-include",
 						Severity: sev,
-						Message:  fmt.Sprintf("included file does not exist: @%s", inc.Target),
-						Hint:     fmt.Sprintf("Create %s or remove @%s from %s.", resolved, inc.Target, startPath),
+						Message:  msg,
+						Hint:     hint,
 					})
 				}
-				continue
+				return false, nil
 			}
 
-			nextData, err := ws.ReadFile(resolved)
+			if safeAcyclic[resolved] || visitedInBranch[resolved] {
+				return false, nil
+			}
+
+			nextPM, loaded, err := getParsed(resolved)
 			if err != nil {
-				return err
+				return false, err
 			}
-			nextPM := parseMarkdown(string(nextData))
-			if err := visit(resolved, nextPM, append(stack, resolved), line); err != nil {
-				return err
+			if !loaded {
+				return false, nil
 			}
+
+			visiting[resolved] = true
+			hasCycle := false
+			for _, childInc := range nextPM.Includes {
+				childCycle, err := visitEdge(resolved, childInc, originLine)
+				if err != nil {
+					delete(visiting, resolved)
+					return false, err
+				}
+				if childCycle {
+					hasCycle = true
+				}
+			}
+			delete(visiting, resolved)
+
+			visitedInBranch[resolved] = true
+			if !hasCycle {
+				safeAcyclic[resolved] = true
+			}
+			return hasCycle, nil
 		}
-		return nil
-	}
 
-	if err := visit(startPath, startPM, []string{startPath}, 0); err != nil {
-		return nil, err
-	}
-	return findings, nil
-}
-
-var wellKnownRootFiles = map[string]bool{
-	"justfile":           true,
-	"Makefile":           true,
-	"docker-compose.yml": true,
-	"harnesslint.json":   true,
-	"ARCHITECTURE.md":    true,
-}
-
-func checkOperationalDocPaths(ws contract.WorkspaceFS, docPath string, pm parsedMarkdown, sev contract.Severity) ([]contract.Finding, error) {
-	seen := make(map[string]bool)
-	var findings []contract.Finding
-
-	for _, span := range pm.InlineCode {
-		target := normalizeOperationalTarget(span.Value)
-		if target == "" || seen[target] || !looksLikeOperationalPath(target) {
-			continue
-		}
-		seen[target] = true
-
-		exists, err := operationalTargetExists(ws, docPath, target)
-		if err != nil {
+		if _, err := visitEdge(startPath, rootInc, rootInc.Line); err != nil {
 			return nil, err
 		}
-		if !exists {
-			findings = append(findings, contract.Finding{
-				Path:     docPath,
-				Line:     span.Line,
-				Rule:     "operational-doc-broken-path",
-				Severity: sev,
-				Message:  fmt.Sprintf("operational doc references a path that does not exist: %s", target),
-				Hint:     fmt.Sprintf("Update or remove the stale path reference %q.", target),
-			})
-		}
 	}
 
 	return findings, nil
-}
-
-func normalizeOperationalTarget(raw string) string {
-	s := strings.TrimSpace(raw)
-	s = strings.TrimRight(s, ".,;:")
-	if idx := strings.LastIndex(s, ":"); idx > 0 {
-		suffix := s[idx+1:]
-		allDigits := len(suffix) > 0
-		for _, r := range suffix {
-			if r < '0' || r > '9' {
-				allDigits = false
-				break
-			}
-		}
-		if allDigits {
-			s = s[:idx]
-		}
-	}
-	s = strings.TrimSuffix(s, "/")
-	return strings.TrimSpace(s)
-}
-
-func looksLikeOperationalPath(target string) bool {
-	if target == "" {
-		return false
-	}
-	if strings.ContainsAny(target, " \t<>{}*?[]$()") {
-		return false
-	}
-	if strings.HasPrefix(target, "@") || strings.HasPrefix(target, "/") || strings.Contains(target, "://") || strings.Contains(target, "NNN-") {
-		return false
-	}
-	if base := pathpkg.Base(target); strings.HasPrefix(base, ".env") {
-		return false
-	}
-	if wellKnownRootFiles[target] {
-		return true
-	}
-	if !strings.Contains(target, "/") {
-		return false
-	}
-	ext := strings.ToLower(pathpkg.Ext(target))
-	switch ext {
-	case ".md", ".json", ".yml", ".yaml", ".toml", ".go", ".ts", ".tsx", ".js", ".mjs", ".py", ".sh", ".rs":
-		return true
-	}
-	for _, prefix := range []string{"docs/", "apps/", "packages/", "cmd/", "internal/", "src/", "lib/", "tools/", "scripts/", ".github/", ".agents/"} {
-		if strings.HasPrefix(target, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-func operationalTargetExists(ws contract.WorkspaceFS, docPath, target string) (bool, error) {
-	if resolved, ok := resolveRepoTarget(docPath, target); ok {
-		if _, exists, err := ws.Stat(resolved); err != nil {
-			return false, err
-		} else if exists {
-			return true, nil
-		}
-	}
-	clean := cleanRelPath(target)
-	if clean == ".." || strings.HasPrefix(clean, "../") {
-		return false, nil
-	}
-	if _, exists, err := ws.Stat(clean); err != nil {
-		return false, err
-	} else if exists {
-		return true, nil
-	}
-	return false, nil
 }

@@ -42,17 +42,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if showHelp {
-		fmt.Fprintln(stdout, "usage: harnessfix [flags] [root]")
-		fmt.Fprintln(stdout, "flags:")
-		fmt.Fprintln(stdout, "  --format text|json   output format (default text)")
-		fmt.Fprintln(stdout, "  --config <path>      config file path relative to root")
-		fmt.Fprintln(stdout, "  --version            print version")
-		fmt.Fprintln(stdout, "  --help               print usage")
+		if _, err := fmt.Fprintln(stdout, "usage: harnessfix [flags] [root]\nflags:\n  --format text|json   output format (default text)\n  --config <path>      config file path relative to root\n  --version            print version\n  --help               print usage"); err != nil {
+			fmt.Fprintf(stderr, "harnessfix: %v\n", err)
+			return contract.ExitError
+		}
 		return contract.ExitOK
 	}
 
 	if showVersion {
-		fmt.Fprintf(stdout, "harnessfix %s\n", version)
+		if _, err := fmt.Fprintf(stdout, "harnessfix %s\n", version); err != nil {
+			fmt.Fprintf(stderr, "harnessfix: %v\n", err)
+			return contract.ExitError
+		}
 		return contract.ExitOK
 	}
 
@@ -80,13 +81,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	engine := harnesslint.NewEngine()
 	result, err := engine.Fix(
-		contract.Dependencies{
-			FS:  ws,
-			Git: harnesslint.NewOSGit(ws.Root()),
-		},
-		contract.Options{
-			ConfigPath: configPath,
-		},
+		contract.Dependencies{FS: ws},
+		contract.Options{ConfigPath: configPath},
 	)
 	if err != nil {
 		fmt.Fprintf(stderr, "harnessfix: %v\n", err)
@@ -102,16 +98,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	} else {
 		for _, fix := range result.Applied {
-			fmt.Fprintf(stdout, "fixed %s: [%s] %s\n", fix.Path, fix.Rule, fix.Message)
+			if _, err := fmt.Fprintf(stdout, "fixed %s: [%s] %s\n", fix.Path, fix.Rule, fix.Message); err != nil {
+				fmt.Fprintf(stderr, "harnessfix: %v\n", err)
+				return contract.ExitError
+			}
 		}
 		for _, f := range result.Remaining {
 			loc := f.Path
 			if f.Line > 0 {
 				loc = fmt.Sprintf("%s:%d", f.Path, f.Line)
 			}
-			fmt.Fprintf(stdout, "%s: [%s] (%s) %s\n", loc, f.Rule, f.Severity, f.Message)
+			if _, err := fmt.Fprintf(stdout, "%s: [%s] (%s) %s\n", loc, f.Rule, f.Severity, f.Message); err != nil {
+				fmt.Fprintf(stderr, "harnessfix: %v\n", err)
+				return contract.ExitError
+			}
 			if f.Hint != "" {
-				fmt.Fprintf(stdout, "  hint: %s\n", f.Hint)
+				if _, err := fmt.Fprintf(stdout, "  hint: %s\n", f.Hint); err != nil {
+					fmt.Fprintf(stderr, "harnessfix: %v\n", err)
+					return contract.ExitError
+				}
 			}
 		}
 	}

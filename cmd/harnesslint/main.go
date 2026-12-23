@@ -27,9 +27,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		showVersion bool
 		format      string
 		configPath  string
-		changed     bool
-		staged      bool
-		base        string
 	)
 
 	fs.BoolVar(&showHelp, "help", false, "show help")
@@ -38,9 +35,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&showVersion, "v", false, "show version")
 	fs.StringVar(&format, "format", "text", "output format: text or json")
 	fs.StringVar(&configPath, "config", "", "path to config file relative to root")
-	fs.BoolVar(&changed, "changed", false, "lint only files changed relative to HEAD")
-	fs.BoolVar(&staged, "staged", false, "lint only staged files")
-	fs.StringVar(&base, "base", "", "lint only files changed relative to base git ref")
 
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(stderr, "harnesslint: %v\n", err)
@@ -48,20 +42,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if showHelp {
-		fmt.Fprintln(stdout, "usage: harnesslint [flags] [root]")
-		fmt.Fprintln(stdout, "flags:")
-		fmt.Fprintln(stdout, "  --format text|json   output format (default text)")
-		fmt.Fprintln(stdout, "  --config <path>      config file path relative to root")
-		fmt.Fprintln(stdout, "  --changed            lint only files changed vs HEAD")
-		fmt.Fprintln(stdout, "  --staged             lint only staged files")
-		fmt.Fprintln(stdout, "  --base <ref>         lint only files changed vs git ref")
-		fmt.Fprintln(stdout, "  --version            print version")
-		fmt.Fprintln(stdout, "  --help               print usage")
+		if _, err := fmt.Fprintln(stdout, "usage: harnesslint [flags] [root]\nflags:\n  --format text|json   output format (default text)\n  --config <path>      config file path relative to root\n  --version            print version\n  --help               print usage"); err != nil {
+			fmt.Fprintf(stderr, "harnesslint: %v\n", err)
+			return contract.ExitError
+		}
 		return contract.ExitOK
 	}
 
 	if showVersion {
-		fmt.Fprintf(stdout, "harnesslint %s\n", version)
+		if _, err := fmt.Fprintf(stdout, "harnesslint %s\n", version); err != nil {
+			fmt.Fprintf(stderr, "harnesslint: %v\n", err)
+			return contract.ExitError
+		}
 		return contract.ExitOK
 	}
 
@@ -89,16 +81,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	engine := harnesslint.NewEngine()
 	result, err := engine.Lint(
-		contract.Dependencies{
-			FS:  ws,
-			Git: harnesslint.NewOSGit(ws.Root()),
-		},
-		contract.Options{
-			ConfigPath: configPath,
-			Changed:    changed,
-			Staged:     staged,
-			Base:       base,
-		},
+		contract.Dependencies{FS: ws},
+		contract.Options{ConfigPath: configPath},
 	)
 	if err != nil {
 		fmt.Fprintf(stderr, "harnesslint: %v\n", err)
@@ -118,9 +102,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 			if f.Line > 0 {
 				loc = fmt.Sprintf("%s:%d", f.Path, f.Line)
 			}
-			fmt.Fprintf(stdout, "%s: [%s] (%s) %s\n", loc, f.Rule, f.Severity, f.Message)
+			if _, err := fmt.Fprintf(stdout, "%s: [%s] (%s) %s\n", loc, f.Rule, f.Severity, f.Message); err != nil {
+				fmt.Fprintf(stderr, "harnesslint: %v\n", err)
+				return contract.ExitError
+			}
 			if f.Hint != "" {
-				fmt.Fprintf(stdout, "  hint: %s\n", f.Hint)
+				if _, err := fmt.Fprintf(stdout, "  hint: %s\n", f.Hint); err != nil {
+					fmt.Fprintf(stderr, "harnesslint: %v\n", err)
+					return contract.ExitError
+				}
 			}
 		}
 	}

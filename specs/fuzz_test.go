@@ -11,25 +11,25 @@ import (
 
 func FuzzLintAndFixInvariants(f *testing.F) {
 	f.Add(
-		`{"files":{"ignore":["**/node_modules/**","docs/"]},"linter":{"rules":{"operationalDocPaths":"error","contextBudget":{"level":"warn","maxLines":10,"maxChainLines":20}}}}`,
-		"# Guide\n- [Doc](docs/a.md#sec)\n- [Route](apps/(dash)/page.tsx)\n@docs/inc.md\n`just verify`\n",
+		`{"files":{"ignore":["**/node_modules/**","docs/"]},"linter":{"rules":{"contextBudget":{"level":"warn","maxLines":10,"maxChars":200}}}}`,
+		"# Guide\n- [Doc](docs/a.md#sec)\n- [Route](apps/(dash)/page.tsx)\n@docs/inc.md\n",
 		"@AGENTS.md\n",
 		".artifacts/\n!kept/\n",
-		"import {\n  x\n} from '../internal/db';\n",
+		"<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n",
 	)
 	f.Add(
 		`{"files":{"ignore":["apps/[broken"]}}`,
 		"```md\n[bad](x)\n```\n[a][r]\n[r]: /docs/x.md?a=1#h\n",
 		"custom content\n",
 		"*\n!AGENTS.md\n",
-		"<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n",
+		"C:/Users/alice/repo\n",
 	)
 	f.Add(
 		`{}`,
 		"@[](((())))\n/Users/alice/repo\n.claude/worktrees/wt-1/a\n",
 		"@AGENTS.md",
 		"**/**/**/**\n",
-		"---\nname: x\ndescription: >\n  hello\n---\n",
+		"[^1]: footnote\n",
 	)
 
 	engine := extensions.NewEngine()
@@ -51,17 +51,14 @@ func FuzzLintAndFixInvariants(f *testing.F) {
 			}
 			mfs.SetFile("docs/a.md", "# Sec\n"+extra)
 			mfs.SetFile("docs/inc.md", agentsMD)
-			mfs.SetFile("justfile", "verify:\n\techo ok\n")
-			mfs.SetFile("package.json", `{"scripts":{"lint":"echo ok"}}`)
-			mfs.SetFile(".agents/skills/demo/SKILL.md", extra)
-			mfs.SetFile(".claude/settings.json", extra)
-			mfs.SetFile("src/app.ts", extra)
+			mfs.SetFile(".mcp.json", extra)
+			mfs.SetFile("src/app.txt", extra)
 			return mfs
 		}
 
-		deps1 := contract.Dependencies{FS: buildFS(), Git: &extensions.FakeGit{}}
+		deps1 := contract.Dependencies{FS: buildFS()}
 		res1, err1 := engine.Lint(deps1, contract.Options{})
-		deps2 := contract.Dependencies{FS: buildFS(), Git: &extensions.FakeGit{}}
+		deps2 := contract.Dependencies{FS: buildFS()}
 		res2, err2 := engine.Lint(deps2, contract.Options{})
 
 		if (err1 == nil) != (err2 == nil) {
@@ -75,7 +72,7 @@ func FuzzLintAndFixInvariants(f *testing.F) {
 		}
 
 		fixFS := buildFS()
-		fixDeps := contract.Dependencies{FS: fixFS, Git: &extensions.FakeGit{}}
+		fixDeps := contract.Dependencies{FS: fixFS}
 		fixRes1, fixErr1 := engine.Fix(fixDeps, contract.Options{})
 		if fixErr1 != nil {
 			t.Fatalf("fix failed after clean lint: %v", fixErr1)
@@ -100,45 +97,10 @@ func FuzzLintAndFixInvariants(f *testing.F) {
 	})
 }
 
-func FuzzDiffGuards(f *testing.F) {
-	f.Add("src/app.test.ts", "it.skip('x', () => {})", "// @ts-ignore --", "biome.json")
-	f.Add("pkg/a_test.go", "t.Skip()", "// nolint:errcheck", ".github/workflows/ci.yml")
-	f.Add("tests/test_a.py", "@pytest.mark.skip", "# noqa: E501 # long URL", "src/ok.py")
-
-	engine := extensions.NewEngine()
-
-	f.Fuzz(func(t *testing.T, path, line1, line2, protected string) {
-		if len(path) > 256 || len(line1) > 1024 || len(line2) > 1024 || len(protected) > 128 {
-			return
-		}
-		mfs := extensions.NewMemoryFS()
-		mfs.SetFile("AGENTS.md", "# Root\n")
-		mfs.SetFile("CLAUDE.md", "@AGENTS.md\n")
-		git := &extensions.FakeGit{
-			Files: []contract.DiffFile{
-				{
-					Path:   path,
-					Status: "M",
-					AddedLines: []contract.DiffLine{
-						{Line: 1, Text: line1},
-						{Line: 2, Text: line2},
-					},
-				},
-			},
-		}
-		deps := contract.Dependencies{FS: mfs, Git: git}
-		res1, err1 := engine.Lint(deps, contract.Options{Changed: true})
-		res2, err2 := engine.Lint(deps, contract.Options{Changed: true})
-		if (err1 == nil) != (err2 == nil) || !reflect.DeepEqual(res1, res2) {
-			t.Fatalf("nondeterministic diff lint: (%+v, %v) vs (%+v, %v)", res1, err1, res2, err2)
-		}
-	})
-}
-
 func FuzzMarkdownAndLinks(f *testing.F) {
 	f.Add("[a](docs/b.md#h)", "# H\n## Sub_Head\n", "@docs/b.md\n")
 	f.Add("```sh\n[x](missing)\n```\n`[y](missing)`\n", "## A\n## A\n", "@./docs/b.md\n")
-	f.Add("[r][1]\n[1]: /docs/(group)/file%201.md?x=1#a\n", "# A\n", "@../escape.md\n")
+	f.Add("[r][1]\n[1]: <docs/(group)/file 1.md>\n", "Title\n=====\n", "@../escape.md\n")
 
 	engine := extensions.NewEngine()
 
@@ -147,16 +109,38 @@ func FuzzMarkdownAndLinks(f *testing.F) {
 			return
 		}
 		mfs := extensions.NewMemoryFS()
-		mfs.SetFile("harnesslint.json", `{"linter":{"rules":{"operationalDocPaths":"error"}}}`)
 		mfs.SetFile("AGENTS.md", agents)
 		mfs.SetFile("CLAUDE.md", "@AGENTS.md\n")
 		mfs.SetFile("docs/b.md", targetDoc+"\n"+includeDoc)
 		mfs.SetFile("docs/(group)/file 1.md", targetDoc)
-		deps := contract.Dependencies{FS: mfs, Git: &extensions.FakeGit{}}
+		deps := contract.Dependencies{FS: mfs}
 		res1, err1 := engine.Lint(deps, contract.Options{})
 		res2, err2 := engine.Lint(deps, contract.Options{})
 		if (err1 == nil) != (err2 == nil) || !reflect.DeepEqual(res1, res2) {
 			t.Fatalf("nondeterministic markdown lint: (%+v, %v) vs (%+v, %v)", res1, err1, res2, err2)
+		}
+	})
+}
+
+func FuzzRepoHygieneAndMachinePaths(f *testing.F) {
+	f.Add("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n", "/Users/andrew/repo/a.ts")
+	f.Add("```md\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n```\n", "C:\\\\Users\\\\alice\\\\repo")
+	f.Add("GET /home/dashboard", "file:///Users/bob/app")
+
+	engine := extensions.NewEngine()
+
+	f.Fuzz(func(t *testing.T, doc, txt string) {
+		if len(doc) > 4096 || len(txt) > 4096 {
+			return
+		}
+		mfs := extensions.NewMemoryFS()
+		mfs.SetFile("docs/doc.md", doc+"\n"+txt)
+		mfs.SetFile("src/file.txt", doc+"\n"+txt)
+		deps := contract.Dependencies{FS: mfs}
+		res1, err1 := engine.Lint(deps, contract.Options{})
+		res2, err2 := engine.Lint(deps, contract.Options{})
+		if (err1 == nil) != (err2 == nil) || !reflect.DeepEqual(res1, res2) {
+			t.Fatalf("nondeterministic guards lint: (%+v, %v) vs (%+v, %v)", res1, err1, res2, err2)
 		}
 	})
 }

@@ -22,8 +22,8 @@ spec pattern="":
 
 fuzz time="5s":
     go test -fuzz=FuzzLintAndFixInvariants -fuzztime={{time}} ./specs
-    go test -fuzz=FuzzDiffGuards -fuzztime={{time}} ./specs
     go test -fuzz=FuzzMarkdownAndLinks -fuzztime={{time}} ./specs
+    go test -fuzz=FuzzRepoHygieneAndMachinePaths -fuzztime={{time}} ./specs
 
 mutate file="":
     go run ./scripts/mutate.go -file {{quote(file)}}

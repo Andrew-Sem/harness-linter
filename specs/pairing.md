@@ -16,6 +16,10 @@ PAIR-1.1.3. Every configured shim (`CLAUDE.md`) must contain only `@AGENTS.md` a
 
 PAIR-1.1.4. `pairing` and `claudeInclude` support boolean values (`true`/`false`), severity levels (`"off"`, `"warn"`, `"error"`), and custom shim lists via `linter.rules.pairing`.
 
+PAIR-1.1.5. Custom shim names in `linter.rules.pairing.shims` must be unique plain sibling filenames, rejecting path separators, traversal segments, empty names, and `AGENTS.md`.
+
+PAIR-1.1.6. Non-regular shims (such as FIFOs or symlinks) report `claude-invalid-target` instead of aborting lint, and an independently enabled `claudeInclude` still rejects invalid symlink shims when `pairing` is disabled.
+
 #### PAIR-1.2. Nested Guide Files
 
 PAIR-1.2.1. By default (`nestedGuide` mode `conflict`), a non-root `README.md` or `index.md` (case-insensitive) is reported only when the same directory also contains `AGENTS.md`.
@@ -33,3 +37,5 @@ PAIR-2.1.1. When `pairing` is enabled and `AGENTS.md` lacks a non-ignored siblin
 PAIR-2.2.1. `harnessfix` never overwrites an existing non-canonical `CLAUDE.md` and reports it as a remaining `claude-invalid-content` finding.
 
 PAIR-2.2.2. `harnessfix` never writes over a directory or symlink named `CLAUDE.md`, reporting an error finding instead of modifying the target.
+
+PAIR-2.2.3. `harnessfix` uses exclusive file creation and refuses to write through symlinked parent directories outside the workspace root.

@@ -1,43 +1,35 @@
-# Algorithmic Agent Guards
+# Algorithmic Harness Guards
 
-Contract for deterministic, zero-LLM guardrails that catch common coding-agent failure modes.
+Contract for language-agnostic, deterministic guardrails over agent instructions and repository file hygiene.
 
 ## Clauses
 
-### GUARD-1. Harness Hygiene
+### GUARD-1. Context Budget
 
-#### GUARD-1.1. Machine-Specific Paths
+#### GUARD-1.1. Per-File `AGENTS.md` Limits
 
-GUARD-1.1.1. `machinePaths` flags absolute user-machine paths (`/Users/<name>/...`, `/home/<name>/...`, `C:\Users\<name>\...`) and local worktree paths (`.claude/worktrees/...`, `.worktrees/...`) in markdown and agent configuration files.
+GUARD-1.1.1. `contextBudget` is enabled by default with `maxLines: 100` and `maxChars: 8000` per `AGENTS.md` file (no cumulative chain limit), reporting `agents-context-budget` when either limit is exceeded.
 
-GUARD-1.1.2. `machinePaths` ignores obvious placeholder paths such as `/Users/<user>/...` or `/home/{user}/...` and respects rule severity configuration.
+GUARD-1.1.2. `contextBudget` limits and severity (`"off"`, `"warn"`, `"error"`) are configurable in `harnesslint.json`.
 
-#### GUARD-1.2. Stale Commands
+GUARD-1.1.3. `contextBudget` counts lines consistently for LF (`\n`) and CRLF (`\r\n`) files.
 
-GUARD-1.2.1. `staleCommands` extracts `just <recipe>`, `npm run <script>`, `pnpm run <script>`, `yarn <script>`, and `make <target>` references from `AGENTS.md`, `README.md`, and `SKILL.md` and flags commands missing from the repository's `justfile`, `package.json`, or `Makefile` when those manifests exist.
+### GUARD-2. Machine-Specific Paths
 
-GUARD-1.2.2. `staleCommands` skips commands when the corresponding manifest file does not exist in the repository and ignores fenced example blocks marked `text` or non-command prose.
+#### GUARD-2.1. User-Machine and Worktree Path Detection
 
-#### GUARD-1.3. Context Budget
+GUARD-2.1.1. `machinePaths` flags absolute user-machine paths with a subpath (`/Users/<name>/<path>`, `/home/<name>/<path>`, Unicode usernames, `/mnt/c/Users/<name>/<path>`, `C:\Users\<name>\...`, `C:/Users/<name>/...`, JSON-escaped `C:\\Users\\<name>\\...`, `file:///...`, `vscode://file/...`) and local worktree paths (`.claude/worktrees/`, `.codex/worktrees/`, `.t3/worktrees/`, `.cursor/worktrees/`, `.git/worktrees/`, `.worktrees/`, with or without `./`) across markdown and agent config files (including root `.mcp.json` and nested `.claude/`/`.codex/`/`.cursor/`).
 
-GUARD-1.3.1. `contextBudget` reports `agents-context-budget` when an `AGENTS.md` exceeds `maxLines` or when the cumulative root-to-leaf `AGENTS.md` inheritance chain plus transitive `@include` files exceeds `maxChainLines`.
+GUARD-2.1.2. `machinePaths` catches paths after common delimiters (`=`, `:`, `*`, `<`, `>`), reports all distinct violations per line, ignores HTTP/web routes (`/home/dashboard`, `/Users/login`), macOS `/Users/Shared/`, and placeholder usernames (`<user>`, `{name}`, `$USER`, `username`, `your-name`, `your_name`, `example`) even before sentence punctuation, without applying username placeholders to worktree names.
 
-#### GUARD-1.4. Agent Tooling
+GUARD-2.1.3. `machinePaths` catches colon-delimited Unix paths (`cwd:/home/<user>/app`), separates colon-joined paths (`PATH=/home/<user>/bin:/home/<user2>/bin`), catches quoted Windows usernames with spaces (`"C:\Users\<first last>\repo"`) and Windows backslash worktree paths (`C:\src\.git\worktrees\<wt>`), and does not false-positive on HTTP/HTTPS URLs containing `.worktrees` or `/mnt/c/Users/`.
 
-GUARD-1.4.1. `agentTooling` validates `.agents/skills/*/SKILL.md` frontmatter (`name` matching folder name, non-empty `description` within `maxDescriptionChars`) and local markdown links inside `SKILL.md`.
+### GUARD-3. Repository Hygiene
 
-GUARD-1.4.2. `agentTooling` validates command hook scripts referenced in `.claude/settings.json` (and `.claude/settings.local.json`), flagging missing scripts or scripts without the executable bit.
+#### GUARD-3.1. Conflict Markers and Broken Symlinks
 
-### GUARD-2. Repository and Code Guards
+GUARD-3.1.1. `repoHygiene` detects unresolved Git merge conflict blocks (`<<<<<<<` + `=======` + `>>>>>>>` of width >= 7, labeled or unlabeled, including diff3 `|||||||`, UTF-8 BOM, UTF-16 with BOM, and files larger than 2 MiB) via streaming without loading binary files into memory, skipping Markdown fenced code blocks and lone unpaired `>>>>>>>` lines.
 
-#### GUARD-2.1. Repo Hygiene
+GUARD-3.1.2. `repoHygiene` flags genuinely broken symlinks (`ENOENT`/`ELOOP`/`ENOTDIR`), never reads through valid symlinks or non-regular files (FIFOs, sockets, device nodes like `/dev/zero`), and skips unreadable files gracefully instead of crashing.
 
-GUARD-2.1.1. `repoHygiene` flags unresolved Git merge conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) and broken symlinks in non-ignored files.
-
-#### GUARD-2.2. Import Boundaries
-
-GUARD-2.2.1. `importBoundaries` enforces declarative `from` -> `disallow` rules with custom `hint` across TypeScript/JavaScript, Go, and Python import statements.
-
-#### GUARD-2.3. Custom Regex Rules
-
-GUARD-2.3.1. `customRules` evaluates declarative regex rules (`id`, `pattern`, `include`, `exclude`, `message`, `hint`, `level`) and rejects invalid regular expressions at config load time.
+GUARD-3.1.3. `repoHygiene` tracks nested conflict markers accurately (reporting outer conflicts even with inner or unmatched openers and ignoring Markdown fences inside an active conflict) and scans both UTF-8/ASCII and UTF-16 files in bounded memory (including huge single-line files without newlines).

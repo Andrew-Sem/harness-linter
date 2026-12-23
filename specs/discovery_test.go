@@ -40,6 +40,46 @@ func TestDiscovery(t *testing.T) {
 			ExpectFindings()
 	})
 
+	f.RunParallel("trailing slash ignore pattern does not ignore a regular file of the same name", func() spec.Custom {
+		return extensions.NewScenario().
+			Covers("DISC-1.1.4").
+			GivenConfig(`{"files": {"ignore": ["AGENTS.md/"]}}`).
+			GivenFile("AGENTS.md", "# Root\n").
+			WhenLint().
+			Then("regular file AGENTS.md is not ignored by directory-only AGENTS.md/").
+			ExpectFindings(extensions.ExpectedFinding{
+				Path: "AGENTS.md",
+				Rule: "agents-missing-claude",
+			})
+	})
+
+	f.RunParallel("directory negation in gitignore does not unignore files excluded by earlier file rules while wildcard negations survive pruning", func() spec.Custom {
+		return extensions.NewScenario().
+			Covers("DISC-1.2.3").
+			GivenFile(".gitignore", "*.md\n!docs/\ngenerated/\n!gen*/AGENTS.md\n").
+			GivenFile("docs/AGENTS.md", "- [Bad](missing.md)\n").
+			GivenFile("generated/AGENTS.md", "- [Bad](missing2.md)\n").
+			WhenLint().
+			Then("docs/AGENTS.md stays ignored by *.md while wildcard-negated generated/AGENTS.md is linted").
+			ExpectFindings(extensions.ExpectedFinding{
+				Path:            "generated/AGENTS.md",
+				Rule:            "agents-broken-link",
+				MessageContains: "missing2.md",
+			})
+	})
+
+	f.RunParallel("whitespace-only directory name is traversed without infinite recursion", func() spec.Custom {
+		return extensions.NewScenario().
+			Covers("DISC-2.1.3").
+			GivenFile(" /AGENTS.md", "# Spaced dir\n").
+			WhenLint().
+			Then("whitespace-only directory is visited once and linted").
+			ExpectFindings(extensions.ExpectedFinding{
+				Path: " /AGENTS.md",
+				Rule: "agents-missing-claude",
+			})
+	})
+
 	f.RunParallel("invalid glob syntax in files.ignore returns config error", func() spec.Custom {
 		return extensions.NewScenario().
 			Covers("DISC-1.1.3").

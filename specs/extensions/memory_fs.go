@@ -1,20 +1,25 @@
 package extensions
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"io/fs"
 	pathpkg "path"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Andrew-Sem/harness-linter/specs/contract"
 )
 
 type memNode struct {
 	isDir           bool
+	isRegular       bool
 	isSymlink       bool
 	isBrokenSymlink bool
-	executable      bool
+	escapesRoot     bool
+	unreadable      bool
 	data            []byte
 }
 
@@ -33,7 +38,6 @@ func NewMemoryFS() *MemoryFS {
 }
 
 func cleanRel(rel string) string {
-	rel = strings.TrimSpace(rel)
 	rel = strings.ReplaceAll(rel, "\\", "/")
 	rel = pathpkg.Clean(rel)
 	rel = strings.TrimPrefix(rel, "./")
@@ -64,15 +68,15 @@ func (m *MemoryFS) ensureParentDirs(rel string) {
 }
 
 func (m *MemoryFS) SetFile(rel, content string) {
-	rel = cleanRel(rel)
-	m.ensureParentDirs(rel)
-	m.nodes[rel] = &memNode{data: []byte(content)}
+	m.SetBytes(rel, []byte(content))
 }
 
-func (m *MemoryFS) SetExecutableFile(rel, content string) {
+func (m *MemoryFS) SetBytes(rel string, data []byte) {
 	rel = cleanRel(rel)
 	m.ensureParentDirs(rel)
-	m.nodes[rel] = &memNode{data: []byte(content), executable: true}
+	cp := make([]byte, len(data))
+	copy(cp, data)
+	m.nodes[rel] = &memNode{isRegular: true, data: cp}
 }
 
 func (m *MemoryFS) SetDir(rel string) {
@@ -85,6 +89,24 @@ func (m *MemoryFS) SetBrokenSymlink(rel string) {
 	rel = cleanRel(rel)
 	m.ensureParentDirs(rel)
 	m.nodes[rel] = &memNode{isSymlink: true, isBrokenSymlink: true}
+}
+
+func (m *MemoryFS) SetEscapingSymlink(rel, content string) {
+	rel = cleanRel(rel)
+	m.ensureParentDirs(rel)
+	m.nodes[rel] = &memNode{isRegular: true, isSymlink: true, escapesRoot: true, data: []byte(content)}
+}
+
+func (m *MemoryFS) SetSpecialFile(rel string) {
+	rel = cleanRel(rel)
+	m.ensureParentDirs(rel)
+	m.nodes[rel] = &memNode{isRegular: false}
+}
+
+func (m *MemoryFS) SetUnreadableFile(rel string) {
+	rel = cleanRel(rel)
+	m.ensureParentDirs(rel)
+	m.nodes[rel] = &memNode{isRegular: true, unreadable: true}
 }
 
 func (m *MemoryFS) Writes() map[string]string {
@@ -117,9 +139,10 @@ func (m *MemoryFS) ReadDir(rel string) ([]contract.Entry, error) {
 			Path:            p,
 			Name:            pathpkg.Base(p),
 			IsDir:           n.isDir,
+			IsRegular:       n.isRegular,
 			IsSymlink:       n.isSymlink,
 			IsBrokenSymlink: n.isBrokenSymlink,
-			Executable:      n.executable,
+			EscapesRoot:     n.escapesRoot,
 			Size:            int64(len(n.data)),
 		})
 	}
@@ -135,12 +158,27 @@ func (m *MemoryFS) ReadFile(rel string) ([]byte, error) {
 	if !ok || n.isBrokenSymlink {
 		return nil, fs.ErrNotExist
 	}
-	if n.isDir {
-		return nil, errors.New("is a directory")
+	if n.unreadable {
+		return nil, fs.ErrPermission
+	}
+	if n.isDir || !n.isRegular {
+		return nil, errors.New("not a regular file")
 	}
 	cp := make([]byte, len(n.data))
 	copy(cp, n.data)
 	return cp, nil
+}
+
+func (m *MemoryFS) Open(rel string) (fs.File, error) {
+	data, err := m.ReadFile(rel)
+	if err != nil {
+		return nil, err
+	}
+	return &memFile{
+		name: pathpkg.Base(cleanRel(rel)),
+		r:    bytes.NewReader(data),
+		size: int64(len(data)),
+	}, nil
 }
 
 func (m *MemoryFS) Stat(rel string) (contract.Entry, bool, error) {
@@ -150,13 +188,13 @@ func (m *MemoryFS) Stat(rel string) (contract.Entry, bool, error) {
 		return contract.Entry{}, false, nil
 	}
 	return contract.Entry{
-		Path:            p,
-		Name:            pathpkg.Base(p),
-		IsDir:           n.isDir,
-		IsSymlink:       n.isSymlink,
-		IsBrokenSymlink: false,
-		Executable:      n.executable,
-		Size:            int64(len(n.data)),
+		Path:        p,
+		Name:        pathpkg.Base(p),
+		IsDir:       n.isDir,
+		IsRegular:   n.isRegular,
+		IsSymlink:   n.isSymlink,
+		EscapesRoot: n.escapesRoot,
+		Size:        int64(len(n.data)),
 	}, true, nil
 }
 
@@ -170,9 +208,10 @@ func (m *MemoryFS) Lstat(rel string) (contract.Entry, bool, error) {
 		Path:            p,
 		Name:            pathpkg.Base(p),
 		IsDir:           n.isDir,
+		IsRegular:       n.isRegular,
 		IsSymlink:       n.isSymlink,
 		IsBrokenSymlink: n.isBrokenSymlink,
-		Executable:      n.executable,
+		EscapesRoot:     n.escapesRoot,
 		Size:            int64(len(n.data)),
 	}, true, nil
 }
@@ -191,9 +230,33 @@ func (m *MemoryFS) WriteFile(rel string, data []byte, perm fs.FileMode) error {
 	cp := make([]byte, len(data))
 	copy(cp, data)
 	m.nodes[p] = &memNode{
-		data:       cp,
-		executable: perm&0o111 != 0,
+		isRegular: true,
+		data:      cp,
 	}
 	m.writes[p] = cp
 	return nil
 }
+
+type memFile struct {
+	name string
+	r    *bytes.Reader
+	size int64
+}
+
+func (f *memFile) Stat() (fs.FileInfo, error) { return memFileInfo{name: f.name, size: f.size}, nil }
+func (f *memFile) Read(p []byte) (int, error) { return f.r.Read(p) }
+func (f *memFile) Close() error               { return nil }
+
+var _ io.Reader = (*memFile)(nil)
+
+type memFileInfo struct {
+	name string
+	size int64
+}
+
+func (i memFileInfo) Name() string       { return i.name }
+func (i memFileInfo) Size() int64        { return i.size }
+func (i memFileInfo) Mode() fs.FileMode  { return 0o644 }
+func (i memFileInfo) ModTime() time.Time { return time.Time{} }
+func (i memFileInfo) IsDir() bool        { return false }
+func (i memFileInfo) Sys() any           { return nil }

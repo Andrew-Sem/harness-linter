@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/Andrew-Sem/harness-linter/framework/spec"
@@ -83,6 +85,29 @@ func TestCLI(t *testing.T) {
 				out, err = extensions.RunCommand(bins.Lint, warnDir, "--no-such-flag")
 				if err != nil || out.ExitCode != contract.ExitError {
 					problems = append(problems, spec.Problemf("bad flag expected exit 2, got %d err=%v", out.ExitCode, err))
+				}
+				return problems
+			},
+		}
+	})
+
+	f.Run("null rule values and trailing closing delimiters fail with exit 2", func() spec.Custom {
+		return cliCustom{
+			covers: []string{"CLI-1.1.3"},
+			fn: func() []spec.Problem {
+				var problems []spec.Problem
+				for _, cfg := range []string{
+					`{"linter":{"rules":{"pairing":null}}}`,
+					`{}}`,
+					`{}]`,
+				} {
+					dir := t.TempDir()
+					writeDiskFile(t, filepath.Join(dir, "harnesslint.json"), cfg)
+					writeDiskFile(t, filepath.Join(dir, "AGENTS.md"), "# Root\n")
+					out, err := extensions.RunCommand(bins.Lint, dir, ".")
+					if err != nil || out.ExitCode != contract.ExitError {
+						problems = append(problems, spec.Problemf("config %q expected exit 2, got %d err=%v stdout=%q", cfg, out.ExitCode, err, out.Stdout))
+					}
 				}
 				return problems
 			},
@@ -224,6 +249,45 @@ func TestCLI(t *testing.T) {
 				content, err := os.ReadFile(filepath.Join(dir, "CLAUDE.md"))
 				if err != nil || string(content) != "@AGENTS.md\n" {
 					return []spec.Problem{spec.Problemf("expected created CLAUDE.md, err=%v content=%q", err, string(content))}
+				}
+				return nil
+			},
+		}
+	})
+
+	f.Run("compiled binary safely handles FIFO, /dev/zero symlink, ENOTDIR link, whitespace dir, and escaping symlink", func() spec.Custom {
+		return cliCustom{
+			covers: []string{"CLI-2.2.4"},
+			fn: func() []spec.Problem {
+				base := t.TempDir()
+				repo := filepath.Join(base, "repo")
+				outside := filepath.Join(base, "outside.md")
+				writeDiskFile(t, outside, "# Outside\n")
+				writeDiskFile(t, filepath.Join(repo, "AGENTS.md"), "- [BadDir](AGENTS.md/foo.md)\n- [Nul](bad%00path)\n- [Outside](escape.md)\n@escape.md\n")
+				writeDiskFile(t, filepath.Join(repo, "CLAUDE.md"), "@AGENTS.md\n")
+				if err := os.MkdirAll(filepath.Join(repo, " "), 0o755); err != nil {
+					return []spec.Problem{spec.Problemf("mkdir space: %v", err)}
+				}
+				if err := os.Symlink(outside, filepath.Join(repo, "escape.md")); err != nil {
+					return []spec.Problem{spec.Problemf("symlink outside: %v", err)}
+				}
+				if runtime.GOOS != "windows" {
+					if err := syscall.Mkfifo(filepath.Join(repo, "pipe.fifo"), 0o600); err != nil {
+						return []spec.Problem{spec.Problemf("mkfifo: %v", err)}
+					}
+					if err := os.Symlink("/dev/zero", filepath.Join(repo, "zero.link")); err != nil {
+						return []spec.Problem{spec.Problemf("symlink /dev/zero: %v", err)}
+					}
+				}
+				out, err := extensions.RunCommand(bins.Lint, repo, ".")
+				if err != nil {
+					return []spec.Problem{spec.Problemf("run error: %v", err)}
+				}
+				if out.ExitCode != contract.ExitFindings {
+					return []spec.Problem{spec.Problemf("expected exit 1, got %d stdout=%q stderr=%q", out.ExitCode, out.Stdout, out.Stderr)}
+				}
+				if !strings.Contains(out.Stdout, "AGENTS.md/foo.md") || !strings.Contains(out.Stdout, "broken-include") || !strings.Contains(out.Stdout, "agents-broken-link") {
+					return []spec.Problem{spec.Problemf("expected broken link and include findings, got %q", out.Stdout)}
 				}
 				return nil
 			},

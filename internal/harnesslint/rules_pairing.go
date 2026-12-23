@@ -33,7 +33,7 @@ func checkPairingAndNested(ws contract.WorkspaceFS, idx *repoIndex) ([]contract.
 	for _, dir := range idx.dirList {
 		entries := idx.dirs[dir]
 		agentsEntry, hasAgentsEntry := findExactEntry(entries, "AGENTS.md")
-		hasAgents := hasAgentsEntry && !agentsEntry.IsDir && !agentsEntry.IsBrokenSymlink
+		hasAgents := hasAgentsEntry && agentsEntry.IsRegular && !agentsEntry.IsDir && !agentsEntry.IsBrokenSymlink
 
 		agentsPath := joinRel(dir, "AGENTS.md")
 		ignoredAgents := idx.isIgnored(agentsPath, false)
@@ -43,15 +43,19 @@ func checkPairingAndNested(ws contract.WorkspaceFS, idx *repoIndex) ([]contract.
 				shimPath := joinRel(dir, shimName)
 				ignoredShim := idx.isIgnored(shimPath, false)
 				shimEntry, hasShimEntry := findExactEntry(entries, shimName)
-				hasShim := hasShimEntry && !shimEntry.IsDir && !shimEntry.IsBrokenSymlink
+				hasShim := hasShimEntry && shimEntry.IsRegular && !shimEntry.IsDir && !shimEntry.IsSymlink && !shimEntry.IsBrokenSymlink
 
-				if hasShimEntry && (shimEntry.IsDir || shimEntry.IsSymlink) {
-					if cfg.pairing.Level != contract.SeverityOff {
+				if hasShimEntry && (shimEntry.IsDir || shimEntry.IsSymlink || !shimEntry.IsRegular) {
+					sev := cfg.pairing.Level
+					if sev == contract.SeverityOff {
+						sev = cfg.claudeInclude.Level
+					}
+					if sev != contract.SeverityOff {
 						findings = append(findings, contract.Finding{
 							Path:     shimPath,
 							Rule:     "claude-invalid-target",
-							Severity: cfg.pairing.Level,
-							Message:  fmt.Sprintf("%s must be a regular file, not a directory or symlink", shimName),
+							Severity: sev,
+							Message:  fmt.Sprintf("%s must be a regular file, not a directory, symlink, or special file", shimName),
 							Hint:     fmt.Sprintf("Replace %s with a regular file containing %q.", shimPath, canonicalClaudeInclude),
 						})
 					}
@@ -139,7 +143,7 @@ func applyPairingFixes(ws contract.WorkspaceFS, idx *repoIndex) ([]contract.Appl
 	for _, dir := range idx.dirList {
 		entries := idx.dirs[dir]
 		agentsEntry, hasAgentsEntry := findExactEntry(entries, "AGENTS.md")
-		hasAgents := hasAgentsEntry && !agentsEntry.IsDir && !agentsEntry.IsBrokenSymlink
+		hasAgents := hasAgentsEntry && agentsEntry.IsRegular && !agentsEntry.IsDir && !agentsEntry.IsBrokenSymlink
 		if !hasAgents {
 			continue
 		}
